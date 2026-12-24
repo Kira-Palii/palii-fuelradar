@@ -3,6 +3,9 @@
 import logging
 import sys
 
+# Бібліотеки, які на рівні INFO пишуть рядок на кожен HTTP-запит.
+NOISY_LOGGERS = ("httpx", "httpcore")
+
 
 def setup(level: str = "INFO") -> None:
     logging.basicConfig(
@@ -11,3 +14,5 @@ def setup(level: str = "INFO") -> None:
         datefmt="%H:%M:%S",
         stream=sys.stdout,
     )
+    for name in NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
