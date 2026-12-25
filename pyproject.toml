@@ -36,3 +36,29 @@ warn_unused_ignores = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.importlinter]
+root_package = "fuelradar"
+
+[[tool.importlinter.contracts]]
+name = "Domain is independent"
+type = "forbidden"
+source_modules = ["fuelradar.domain"]
+forbidden_modules = [
+    "fuelradar.services",
+    "fuelradar.sources",
+    "fuelradar.storage",
+    "fuelradar.api",
+    "fuelradar.cli",
+]
+
+[[tool.importlinter.contracts]]
+name = "Services do not know adapters"
+type = "forbidden"
+source_modules = ["fuelradar.services"]
+forbidden_modules = [
+    "fuelradar.sources",
+    "fuelradar.storage",
+    "fuelradar.api",
+    "fuelradar.cli",
+]

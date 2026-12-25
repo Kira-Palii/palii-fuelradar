@@ -1,8 +1,23 @@
+import argparse
 import logging
+from pathlib import Path
 
 import pytest
 
-from fuelradar.cli import main
+from fuelradar import cli
+from fuelradar.cli import build_parser, collect, main
+from fuelradar.config import load_settings
+
+HEADER = "station_code;brand;address;region;fuel;price;unit;ts\n"
+GOOD = "S1;OKKO;вул. Тестова 1;Одеська;А-95;54,99;грн;2026-11-20T10:00:00\n"
+IN_KOP = "S2;WOG;вул. Зелена 2;Київська;ДП;5600;коп;2026-11-20T10:05:00\n"
+BAD = ";WOG;вул. Зелена 2;Київська;ДП;56,00;грн;2026-11-20T10:05:00\n"
+
+
+def make_csv(tmp_path: Path) -> Path:
+    path = tmp_path / "prices.csv"
+    path.write_text(HEADER + GOOD + IN_KOP + BAD, encoding="utf-8")
+    return path
 
 
 @pytest.mark.usefixtures("clean_env")
@@ -41,3 +56,101 @@ def test_unknown_log_level_argument_is_rejected() -> None:
         main(["--log-level", "LOUD"])
 
     assert info.value.code == 2  # так argparse завершується при неправильному аргументі
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_collect_reads_csv_and_prints_summary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["collect", str(make_csv(tmp_path))])
+
+    out = capsys.readouterr().out
+    assert "Прочитано записів: 3" in out
+    assert "Відхилено: 1" in out
+    assert "Коректних: 2" in out
+    assert "з csv: 2" in out
+    assert "Одеська: 1" in out
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_collect_without_sources_exits_with_1(caplog: pytest.LogCaptureFixture) -> None:
+    with pytest.raises(SystemExit) as info:
+        main(["collect"])
+
+    assert info.value.code == 1
+    assert "не вказано жодного джерела" in caplog.text
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_unsupported_file_type_exits_with_1(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "prices.xml"
+    path.write_text("<x/>", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as info:
+        main(["collect", str(path)])
+
+    assert info.value.code == 1
+    assert "unsupported file type: .xml" in caplog.text
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_missing_file_exits_with_1(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    with pytest.raises(SystemExit) as info:
+        main(["collect", str(tmp_path / "no-such.csv")])
+
+    assert info.value.code == 1
+    assert "cannot open" in caplog.text
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_unexpected_error_gives_exit_code_2(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(args: argparse.Namespace, settings: object) -> None:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(cli, "collect", boom)
+
+    with pytest.raises(SystemExit) as info:
+        main(["collect"])
+
+    assert info.value.code == 2
+
+
+@pytest.mark.usefixtures("clean_env")
+@pytest.mark.parametrize("value", ["0", "-5", "abc"])
+def test_every_must_be_a_positive_integer(value: str) -> None:
+    with pytest.raises(SystemExit) as info:
+        main(["collect", "--every", value])
+
+    assert info.value.code == 2
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_schedule_repeats_until_interrupted(tmp_path: Path) -> None:
+    args = build_parser().parse_args(["collect", str(make_csv(tmp_path)), "--every", "60"])
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise KeyboardInterrupt
+
+    collect(args, load_settings(), sleep=sleep)
+
+    assert sleeps == [60, 60]
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_schedule_survives_a_failed_run(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    args = build_parser().parse_args(["collect", str(tmp_path / "no-such.csv"), "--every", "5"])
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        raise KeyboardInterrupt
+
+    collect(args, load_settings(), sleep=sleep)  # не кидає виняток
+
+    assert sleeps == [5]
+    assert "запуск не вдався" in caplog.text
