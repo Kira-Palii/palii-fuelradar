@@ -63,3 +63,25 @@ forbidden_modules = [
     "fuelradar.api",
     "fuelradar.cli",
 ]
+
+[[tool.importlinter.contracts]]
+name = "Storage knows only the domain"
+type = "forbidden"
+source_modules = ["fuelradar.storage"]
+forbidden_modules = [
+    "fuelradar.services",
+    "fuelradar.sources",
+    "fuelradar.api",
+    "fuelradar.cli",
+]
+
+[[tool.importlinter.contracts]]
+name = "Sources do not know storage or services"
+type = "forbidden"
+source_modules = ["fuelradar.sources"]
+forbidden_modules = [
+    "fuelradar.services",
+    "fuelradar.storage",
+    "fuelradar.api",
+    "fuelradar.cli",
+]
