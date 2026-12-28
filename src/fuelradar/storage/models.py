@@ -73,6 +73,8 @@ class PriceRow(Base):
             "station_id", "fuel_type_id", "collected_at", name="uq_price_points_station_fuel_time"
         ),
         CheckConstraint("price_kop > 0", name="price_positive"),
+        # Під запити аналітики: «ціни цього пального за період».
+        Index("ix_price_points_fuel_collected", "fuel_type_id", "collected_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
