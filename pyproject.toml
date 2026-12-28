@@ -26,6 +26,7 @@ build-backend = "setuptools.build_meta"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["migrations"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -58,6 +59,28 @@ type = "forbidden"
 source_modules = ["fuelradar.services"]
 forbidden_modules = [
     "fuelradar.sources",
+    "fuelradar.storage",
+    "fuelradar.api",
+    "fuelradar.cli",
+]
+
+[[tool.importlinter.contracts]]
+name = "Storage knows only the domain"
+type = "forbidden"
+source_modules = ["fuelradar.storage"]
+forbidden_modules = [
+    "fuelradar.services",
+    "fuelradar.sources",
+    "fuelradar.api",
+    "fuelradar.cli",
+]
+
+[[tool.importlinter.contracts]]
+name = "Sources do not know storage or services"
+type = "forbidden"
+source_modules = ["fuelradar.sources"]
+forbidden_modules = [
+    "fuelradar.services",
     "fuelradar.storage",
     "fuelradar.api",
     "fuelradar.cli",

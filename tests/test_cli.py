@@ -3,10 +3,12 @@ import logging
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 
 from fuelradar import cli
 from fuelradar.cli import build_parser, collect, main
 from fuelradar.config import load_settings
+from fuelradar.storage.db import make_engine
 
 HEADER = "station_code;brand;address;region;fuel;price;unit;ts\n"
 GOOD = "S1;OKKO;вул. Тестова 1;Одеська;А-95;54,99;грн;2026-11-20T10:00:00\n"
@@ -62,7 +64,7 @@ def test_unknown_log_level_argument_is_rejected() -> None:
 def test_collect_reads_csv_and_prints_summary(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    main(["collect", str(make_csv(tmp_path))])
+    main(["collect", str(make_csv(tmp_path)), "--dry-run"])
 
     out = capsys.readouterr().out
     assert "Прочитано записів: 3" in out
@@ -128,7 +130,9 @@ def test_every_must_be_a_positive_integer(value: str) -> None:
 
 @pytest.mark.usefixtures("clean_env")
 def test_schedule_repeats_until_interrupted(tmp_path: Path) -> None:
-    args = build_parser().parse_args(["collect", str(make_csv(tmp_path)), "--every", "60"])
+    args = build_parser().parse_args(
+        ["collect", str(make_csv(tmp_path)), "--every", "60", "--dry-run"]
+    )
     sleeps: list[float] = []
 
     def sleep(seconds: float) -> None:
@@ -143,7 +147,9 @@ def test_schedule_repeats_until_interrupted(tmp_path: Path) -> None:
 
 @pytest.mark.usefixtures("clean_env")
 def test_schedule_survives_a_failed_run(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    args = build_parser().parse_args(["collect", str(tmp_path / "no-such.csv"), "--every", "5"])
+    args = build_parser().parse_args(
+        ["collect", str(tmp_path / "no-such.csv"), "--every", "5", "--dry-run"]
+    )
     sleeps: list[float] = []
 
     def sleep(seconds: float) -> None:
@@ -154,3 +160,69 @@ def test_schedule_survives_a_failed_run(tmp_path: Path, caplog: pytest.LogCaptur
 
     assert sleeps == [5]
     assert "запуск не вдався" in caplog.text
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_dry_run_prints_a_note_and_creates_no_database(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db_path = tmp_path / "prices.db"
+
+    main(["collect", str(make_csv(tmp_path)), "--dry-run", "--db", str(db_path)])
+
+    assert "Запис у базу: вимкнено" in capsys.readouterr().out
+    assert not db_path.exists()
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_collect_writes_to_the_database_and_second_run_adds_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    csv_path = make_csv(tmp_path)
+    db_path = tmp_path / "prices.db"
+
+    main(["collect", str(csv_path), "--db", str(db_path)])
+    first = capsys.readouterr().out
+    main(["collect", str(csv_path), "--db", str(db_path)])
+    second = capsys.readouterr().out
+
+    assert "Записано в базу: 2" in first
+    assert "Записано в базу: 0" in second
+    assert "Дублікатів: 2" in second
+    assert count_rows(db_path, "price_points") == 2
+    assert count_rows(db_path, "rejected_records") == 1
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_database_path_comes_from_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "from-env.db"
+    monkeypatch.setenv("DB_PATH", str(db_path))
+
+    main(["collect", str(make_csv(tmp_path))])
+
+    assert count_rows(db_path, "price_points") == 2
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_init_db_creates_schema_and_reference_data(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db_path = tmp_path / "new.db"
+
+    main(["init-db", "--db", str(db_path)])
+
+    out = capsys.readouterr().out
+    assert f"База даних: {db_path}" in out
+    assert "Ревізія схеми:" in out
+    assert "None" not in out
+    assert "Видів пального в довіднику: 4" in out
+    assert count_rows(db_path, "fuel_types") == 4
+
+
+def count_rows(db_path: Path, table: str) -> int:
+    engine = make_engine(db_path)
+    try:
+        with engine.connect() as connection:
+            return int(connection.scalar(text(f"SELECT COUNT(*) FROM {table}")) or 0)
+    finally:
+        engine.dispose()

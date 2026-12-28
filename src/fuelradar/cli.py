@@ -12,11 +12,15 @@ from .config import LOG_LEVELS, Settings, load_settings, mask
 from .errors import FuelRadarError, SourceError
 from .logging_setup import setup
 from .services.pipeline import Pipeline, PipelineStats
-from .services.ports import Source
+from .services.ports import PriceSink, Source
 from .services.sinks import DryRunSink
 from .sources.api import ApiSource
 from .sources.csv_file import CsvSource
 from .sources.http_client import make_client
+from .storage.db import make_engine, make_session_factory
+from .storage.migrate import current_revision, prepare_database
+from .storage.seed import DEFAULT_FUEL_TYPES
+from .storage.sink import SqlPriceSink
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +59,13 @@ def build_parser() -> argparse.ArgumentParser:
     collect_parser.add_argument(
         "--every", type=positive_int, metavar="СЕК", help="повторювати збір кожні СЕК секунд"
     )
+    collect_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
+    collect_parser.add_argument(
+        "--dry-run", action="store_true", help="лише перевірити дані, нічого не записуючи в базу"
+    )
+
+    init_parser = commands.add_parser("init-db", help="створити або оновити схему бази")
+    init_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
     return parser
 
 
@@ -78,17 +89,36 @@ def build_sources(args: argparse.Namespace, settings: Settings, stack: ExitStack
     return sources
 
 
+def open_sink(db_path: Path, stack: ExitStack) -> PriceSink:
+    """Готує базу (міграції, довідник) і повертає приймач, що пише в неї."""
+    prepare_database(db_path)
+    engine = make_engine(db_path)
+    stack.callback(engine.dispose)
+    return SqlPriceSink(make_session_factory(engine))
+
+
 def run_once(args: argparse.Namespace, settings: Settings) -> PipelineStats:
     with ExitStack() as stack:
         sources = build_sources(args, settings, stack)
-        return Pipeline(sources, DryRunSink(), settings.batch_size).run()
+        sink: PriceSink
+        if args.dry_run:
+            sink = DryRunSink()
+        else:
+            db_path = args.db or settings.db_path
+            logger.info("база даних: %s", db_path)
+            sink = open_sink(db_path, stack)
+        return Pipeline(sources, sink, settings.batch_size).run()
 
 
-def print_summary(stats: PipelineStats) -> None:
+def print_summary(stats: PipelineStats, dry_run: bool) -> None:
     print(f"Прочитано записів: {stats.read}")
     print(f"Відхилено: {stats.rejected}")
     print(f"Коректних: {stats.valid}")
-    print("Запис у базу: вимкнено (з'явиться на етапі 3)")
+    if dry_run:
+        print("Запис у базу: вимкнено (--dry-run)")
+    else:
+        print(f"Дублікатів: {stats.duplicates}")
+        print(f"Записано в базу: {stats.saved}")
     for name, count in stats.by_source.items():
         print(f" з {name}: {count}")
     for region, count in stats.by_region.most_common():
@@ -103,7 +133,7 @@ def collect(
     """Один збір або цикл за розкладом (--every); у циклі збій запуску не зупиняє розклад."""
     while True:
         try:
-            print_summary(run_once(args, settings))
+            print_summary(run_once(args, settings), args.dry_run)
         except FuelRadarError as exc:
             if not args.every:
                 raise
@@ -118,6 +148,14 @@ def collect(
             return
 
 
+def init_db(args: argparse.Namespace, settings: Settings) -> None:
+    db_path = args.db or settings.db_path
+    prepare_database(db_path)
+    print(f"База даних: {db_path}")
+    print(f"Ревізія схеми: {current_revision(db_path)}")
+    print(f"Видів пального в довіднику: {len(DEFAULT_FUEL_TYPES)}")
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     try:
@@ -125,6 +163,8 @@ def main(argv: list[str] | None = None) -> None:
         setup(args.log_level or settings.log_level)
         if args.command == "collect":
             collect(args, settings)
+        elif args.command == "init-db":
+            init_db(args, settings)
         else:
             logger.info("база: %s (токен API %s)", settings.db_path, mask(settings.api_token))
             print(f"FuelRadar {version('fuelradar')} — середовище налаштовано")
