@@ -4,7 +4,7 @@ import logging
 import sys
 
 # Бібліотеки, які на рівні INFO пишуть рядок на кожен HTTP-запит.
-NOISY_LOGGERS = ("httpx", "httpcore")
+NOISY_LOGGERS = ("httpx", "httpcore", "alembic")
 
 
 def setup(level: str = "INFO") -> None:
