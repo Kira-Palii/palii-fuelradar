@@ -42,6 +42,7 @@ class RecordingSink:
     def __init__(self) -> None:
         self.batches: list[tuple[PricePoint, ...]] = []
         self.rejected: list[tuple[str, str]] = []
+        self.flushed = 0
 
     def save_batch(self, points: Sequence[PricePoint]) -> int:
         self.batches.append(tuple(points))
@@ -49,3 +50,6 @@ class RecordingSink:
 
     def reject(self, source: str, raw: Mapping[str, Any], reason: str) -> None:
         self.rejected.append((source, reason))
+
+    def flush(self) -> None:
+        self.flushed += 1

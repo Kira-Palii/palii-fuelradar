@@ -6,7 +6,6 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import batched
 from typing import Any
-
 from pydantic import ValidationError
 
 from ..domain.models import PricePoint
@@ -42,10 +41,13 @@ class Pipeline:
     def run(self) -> PipelineStats:
         stats = PipelineStats()
         logger.info("старт: джерел %d, розмір пакета %d", len(self._sources), self._batch_size)
-        for source in self._sources:
-            points = self._parse(source, stats)
-            for batch in batched(points, self._batch_size):
-                stats.saved += self._sink.save_batch(batch)
+        try:
+            for source in self._sources:
+                points = self._parse(source, stats)
+                for batch in batched(points, self._batch_size):
+                    stats.saved += self._sink.save_batch(batch)
+        finally:
+            self._sink.flush()
         logger.info(
             "готово: прочитано %d, відхилено %d, нових %d, дублікатів %d",
             stats.read,

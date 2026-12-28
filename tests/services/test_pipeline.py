@@ -124,3 +124,27 @@ def test_dry_run_sink_counts_everything_as_new() -> None:
     stats = Pipeline([FakeSource(rows(3) + [raw_row(fuel="?")])], DryRunSink()).run()
 
     assert (stats.valid, stats.saved, stats.rejected) == (3, 3, 1)
+
+
+def test_sink_is_flushed_once_at_the_end() -> None:
+    sink = RecordingSink()
+
+    Pipeline([FakeSource(rows(3)), FakeSource(rows(2))], sink, batch_size=2).run()
+
+    assert sink.flushed == 1
+
+
+def test_sink_is_flushed_even_when_the_source_fails() -> None:
+    class Broken:
+        name = "broken"
+
+        def read(self) -> Any:
+            raise SourceError("boom")
+            yield  # робить функцію генератором
+
+    sink = RecordingSink()
+
+    with pytest.raises(SourceError):
+        Pipeline([Broken()], sink).run()
+
+    assert sink.flushed == 1

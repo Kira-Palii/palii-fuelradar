@@ -24,3 +24,7 @@ class PriceSink(Protocol):
     def reject(self, source: str, raw: Mapping[str, Any], reason: str) -> None:
         """Реєструє відхилений запис разом із причиною."""
         ...
+
+    def flush(self) -> None:
+        """Записує накопичене, що ще не потрапило в сховище (наприклад, відхилені записи)."""
+        ...

@@ -17,3 +17,6 @@ class DryRunSink:
 
     def reject(self, source: str, raw: Mapping[str, Any], reason: str) -> None:
         logger.debug("відхилено (%s): %s", source, reason)
+
+    def flush(self) -> None:
+        """Нічого накопичувати не потрібно."""
