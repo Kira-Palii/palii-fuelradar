@@ -219,6 +219,82 @@ def test_init_db_creates_schema_and_reference_data(
     assert count_rows(db_path, "fuel_types") == 4
 
 
+SPIKE_ROWS = [
+    "S1;OKKO;вул. Тестова 1;Одеська;А-95;59,00;грн;2026-11-10T06:00:00\n",
+    "S1;OKKO;вул. Тестова 1;Одеська;А-95;6100;коп;2026-11-11T06:00:00\n",
+    "S1;OKKO;вул. Тестова 1;Одеська;А-95;55,00;грн;2026-11-12T06:00:00\n",
+    "S1;OKKO;вул. Тестова 1;Одеська;А-95;54,00;грн;2026-11-13T06:00:00\n",
+    "S2;WOG;вул. Зелена 2;Київська;ДП;60,00;грн;2026-11-10T06:00:00\n",
+]
+
+
+def make_spike_csv(tmp_path: Path) -> Path:
+    path = tmp_path / "spike.csv"
+    path.write_text(HEADER + "".join(SPIKE_ROWS), encoding="utf-8")
+    return path
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_collect_reports_opened_and_closed_observations(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db_path = tmp_path / "prices.db"
+
+    main(["collect", str(make_spike_csv(tmp_path)), "--db", str(db_path)])
+
+    out = capsys.readouterr().out
+    assert "Спостережень відкрито: 2" in out
+    assert "Спостережень закрито: 1" in out
+    assert count_rows(db_path, "observations") == 2
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_second_collect_opens_no_new_observations(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    csv_path = make_spike_csv(tmp_path)
+    db_path = tmp_path / "prices.db"
+    main(["collect", str(csv_path), "--db", str(db_path)])
+    capsys.readouterr()
+
+    main(["collect", str(csv_path), "--db", str(db_path)])
+
+    out = capsys.readouterr().out
+    assert "Спостережень відкрито: 0" in out
+    assert "Спостережень закрито: 0" in out
+    assert count_rows(db_path, "observations") == 2
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_dry_run_has_no_observation_lines(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["collect", str(make_spike_csv(tmp_path)), "--dry-run"])
+
+    assert "Спостережень" not in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_rebuild_observations_restores_them_from_price_history(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db_path = tmp_path / "prices.db"
+    main(["collect", str(make_spike_csv(tmp_path)), "--db", str(db_path)])
+    engine = make_engine(db_path)
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM observations"))
+    engine.dispose()
+    capsys.readouterr()
+
+    main(["rebuild-observations", "--db", str(db_path)])
+
+    out = capsys.readouterr().out
+    assert "Спостережень створено: 2" in out
+    assert "З них закрито: 1" in out
+    assert "Відкритих зараз: 1" in out
+    assert count_rows(db_path, "observations") == 2
+
+
 def count_rows(db_path: Path, table: str) -> int:
     engine = make_engine(db_path)
     try:
