@@ -3,22 +3,28 @@
 import argparse
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
+from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+
 from .config import LOG_LEVELS, Settings, load_settings, mask
+from .domain.models import PricePoint
 from .errors import FuelRadarError, SourceError
 from .logging_setup import setup
+from .services.observations import ObservationReport, ObservationService
 from .services.pipeline import Pipeline, PipelineStats
 from .services.ports import PriceSink, Source
 from .services.sinks import DryRunSink
 from .sources.api import ApiSource
 from .sources.csv_file import CsvSource
 from .sources.http_client import make_client
-from .storage.db import make_engine, make_session_factory
+from .storage.db import make_engine, make_session_factory, session_scope
 from .storage.migrate import current_revision, prepare_database
+from .storage.observation_store import SqlObservationStore
 from .storage.seed import DEFAULT_FUEL_TYPES
 from .storage.sink import SqlPriceSink
 
@@ -66,6 +72,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     init_parser = commands.add_parser("init-db", help="створити або оновити схему бази")
     init_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
+
+    rebuild_parser = commands.add_parser(
+        "rebuild-observations", help="перерахувати всі спостереження за історією цін"
+    )
+    rebuild_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
     return parser
 
 
@@ -89,36 +100,51 @@ def build_sources(args: argparse.Namespace, settings: Settings, stack: ExitStack
     return sources
 
 
-def open_sink(db_path: Path, stack: ExitStack) -> PriceSink:
-    """Готує базу (міграції, довідник) і повертає приймач, що пише в неї."""
+@dataclass(slots=True)
+class RunResult:
+    stats: PipelineStats
+    observations: ObservationReport | None  # None у режимі --dry-run
+
+
+def open_sink(db_path: Path, stack: ExitStack, report: ObservationReport) -> PriceSink:
+    """Готує базу (міграції, довідник) і повертає приймач: ціни й спостереження — разом."""
     prepare_database(db_path)
     engine = make_engine(db_path)
     stack.callback(engine.dispose)
-    return SqlPriceSink(make_session_factory(engine))
+
+    def observe(session: Session, inserted: Sequence[PricePoint]) -> None:
+        report.merge(ObservationService(SqlObservationStore(session)).process(inserted))
+
+    return SqlPriceSink(make_session_factory(engine), observer=observe)
 
 
-def run_once(args: argparse.Namespace, settings: Settings) -> PipelineStats:
+def run_once(args: argparse.Namespace, settings: Settings) -> RunResult:
     with ExitStack() as stack:
         sources = build_sources(args, settings, stack)
+        report = ObservationReport()
         sink: PriceSink
         if args.dry_run:
             sink = DryRunSink()
         else:
             db_path = args.db or settings.db_path
             logger.info("база даних: %s", db_path)
-            sink = open_sink(db_path, stack)
-        return Pipeline(sources, sink, settings.batch_size).run()
+            sink = open_sink(db_path, stack, report)
+        stats = Pipeline(sources, sink, settings.batch_size).run()
+        return RunResult(stats, None if args.dry_run else report)
 
 
-def print_summary(stats: PipelineStats, dry_run: bool) -> None:
+def print_summary(result: RunResult) -> None:
+    stats = result.stats
     print(f"Прочитано записів: {stats.read}")
     print(f"Відхилено: {stats.rejected}")
     print(f"Коректних: {stats.valid}")
-    if dry_run:
+    if result.observations is None:
         print("Запис у базу: вимкнено (--dry-run)")
     else:
         print(f"Дублікатів: {stats.duplicates}")
         print(f"Записано в базу: {stats.saved}")
+        print(f"Спостережень відкрито: {len(result.observations.opened)}")
+        print(f"Спостережень закрито: {len(result.observations.closed)}")
     for name, count in stats.by_source.items():
         print(f" з {name}: {count}")
     for region, count in stats.by_region.most_common():
@@ -133,7 +159,7 @@ def collect(
     """Один збір або цикл за розкладом (--every); у циклі збій запуску не зупиняє розклад."""
     while True:
         try:
-            print_summary(run_once(args, settings), args.dry_run)
+            print_summary(run_once(args, settings))
         except FuelRadarError as exc:
             if not args.every:
                 raise
@@ -156,6 +182,22 @@ def init_db(args: argparse.Namespace, settings: Settings) -> None:
     print(f"Видів пального в довіднику: {len(DEFAULT_FUEL_TYPES)}")
 
 
+def rebuild_observations(args: argparse.Namespace, settings: Settings) -> None:
+    db_path = args.db or settings.db_path
+    prepare_database(db_path)
+    engine = make_engine(db_path)
+    try:
+        with session_scope(make_session_factory(engine)) as session:
+            report = ObservationService(SqlObservationStore(session)).rebuild()
+    finally:
+        engine.dispose()
+    created, closed = len(report.opened), len(report.closed)
+    print(f"База даних: {db_path}")
+    print(f"Спостережень створено: {created}")
+    print(f"З них закрито: {closed}")
+    print(f"Відкритих зараз: {created - closed}")
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     try:
@@ -165,6 +207,8 @@ def main(argv: list[str] | None = None) -> None:
             collect(args, settings)
         elif args.command == "init-db":
             init_db(args, settings)
+        elif args.command == "rebuild-observations":
+            rebuild_observations(args, settings)
         else:
             logger.info("база: %s (токен API %s)", settings.db_path, mask(settings.api_token))
             print(f"FuelRadar {version('fuelradar')} — середовище налаштовано")

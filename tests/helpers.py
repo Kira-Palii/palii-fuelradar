@@ -1,9 +1,11 @@
 """Спільні підробки для тестів: джерело без файлів і приймач, що запам'ятовує пакети."""
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from fuelradar.domain.models import PricePoint
+from fuelradar.domain.observation import Observation, Pair
 
 RAW_ROW: dict[str, Any] = {
     "station_code": "S1",
@@ -53,3 +55,35 @@ class RecordingSink:
 
     def flush(self) -> None:
         self.flushed += 1
+
+
+class InMemoryObservationStore:
+    """Сховище спостережень без бази: службу можна перевірити без SQL."""
+
+    def __init__(self, thresholds: Mapping[str, int]) -> None:
+        self._thresholds = dict(thresholds)
+        self.rows: list[Observation] = []
+        self.history_points: list[PricePoint] = []
+
+    def thresholds(self) -> Mapping[str, int]:
+        return self._thresholds
+
+    def open_observations(self, pairs: Collection[Pair]) -> dict[Pair, Observation]:
+        wanted = set(pairs)
+        return {row.pair: row for row in self.rows if row.is_open and row.pair in wanted}
+
+    def save(self, observation: Observation) -> None:
+        for index, row in enumerate(self.rows):
+            if row.is_open and row.pair == observation.pair:
+                self.rows[index] = replace(observation)
+                return
+        self.rows.append(observation)
+
+    def clear(self) -> None:
+        self.rows = []
+
+    def history(self) -> Iterator[PricePoint]:
+        ordered = sorted(
+            self.history_points, key=lambda p: (p.station_code, p.fuel_code, p.collected_at)
+        )
+        yield from ordered
