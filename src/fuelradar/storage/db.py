@@ -15,9 +15,11 @@ def sqlite_url(path: Path) -> str:
     return f"sqlite:///{path.as_posix()}"
 
 
-def make_engine(path: Path, echo: bool = False) -> Engine:
+def make_engine(path: Path, echo: bool = False, shared_threads: bool = False) -> Engine:
+    """shared_threads=True потрібен вебсерверу: запити обробляються в різних потоках."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    engine = create_engine(sqlite_url(path), echo=echo)
+    connect_args = {"check_same_thread": False} if shared_threads else {}
+    engine = create_engine(sqlite_url(path), echo=echo, connect_args=connect_args)
 
     @event.listens_for(engine, "connect")
     def _enable_foreign_keys(connection: Any, _record: Any) -> None:
