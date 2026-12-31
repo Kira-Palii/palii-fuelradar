@@ -1,5 +1,6 @@
 import argparse
 import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from sqlalchemy import text
 from fuelradar import cli
 from fuelradar.cli import build_parser, collect, main
 from fuelradar.config import load_settings
+from fuelradar.security import hash_token
 from fuelradar.storage.db import make_engine
 
 HEADER = "station_code;brand;address;region;fuel;price;unit;ts\n"
@@ -293,6 +295,50 @@ def test_rebuild_observations_restores_them_from_price_history(
     assert "З них закрито: 1" in out
     assert "Відкритих зараз: 1" in out
     assert count_rows(db_path, "observations") == 2
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_create_user_prints_the_token_once_and_stores_only_its_hash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db_path = tmp_path / "users.db"
+
+    main(["create-user", "kira", "--db", str(db_path)])
+
+    out = capsys.readouterr().out
+    token = out.rsplit(" ", 1)[1].strip()
+    assert "Користувача створено: kira" in out
+    assert "роль user" in out
+    engine = make_engine(db_path)
+    with engine.connect() as connection:
+        stored = connection.scalar(text("SELECT token FROM users"))
+    engine.dispose()
+    assert stored == hash_token(token)
+    assert stored != token
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_create_user_can_make_an_admin(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    main(["create-user", "boss", "--admin", "--db", str(tmp_path / "users.db")])
+
+    assert "роль admin" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_serve_starts_uvicorn_with_the_chosen_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: calls.append((app, kwargs)))
+    monkeypatch.delenv("DB_PATH", raising=False)
+
+    main(["serve", "--port", "9000", "--db", str(tmp_path / "x.db")])
+
+    assert calls[0][0] == "fuelradar.api.app:app"
+    assert calls[0][1]["port"] == 9000
+    assert calls[0][1]["host"] == "127.0.0.1"
+    assert os.environ["DB_PATH"] == str(tmp_path / "x.db")
+    monkeypatch.delenv("DB_PATH")
 
 
 def count_rows(db_path: Path, table: str) -> int:

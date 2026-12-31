@@ -3,6 +3,7 @@
 import argparse
 import logging
 import time
+import os
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from .config import LOG_LEVELS, Settings, load_settings, mask
 from .domain.models import PricePoint
 from .errors import FuelRadarError, SourceError
 from .logging_setup import setup
+from .security import hash_token, new_token
 from .services.observations import ObservationReport, ObservationService
 from .services.pipeline import Pipeline, PipelineStats
 from .services.ports import PriceSink, Source
@@ -22,6 +24,7 @@ from .services.sinks import DryRunSink
 from .sources.api import ApiSource
 from .sources.csv_file import CsvSource
 from .sources.http_client import make_client
+from .storage.accounts import SqlAccounts
 from .storage.db import make_engine, make_session_factory, session_scope
 from .storage.migrate import current_revision, prepare_database
 from .storage.observation_store import SqlObservationStore
@@ -77,6 +80,17 @@ def build_parser() -> argparse.ArgumentParser:
         "rebuild-observations", help="перерахувати всі спостереження за історією цін"
     )
     rebuild_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
+
+    user_parser = commands.add_parser("create-user", help="створити користувача й видати токен")
+    user_parser.add_argument("name", help="ім'я користувача")
+    user_parser.add_argument("--admin", action="store_true", help="дати права адміністратора")
+    user_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
+
+    serve_parser = commands.add_parser("serve", help="запустити HTTP-API")
+    serve_parser.add_argument("--host", default="127.0.0.1")
+    serve_parser.add_argument("--port", type=positive_int, default=8000)
+    serve_parser.add_argument("--reload", action="store_true", help="перезапуск при зміні коду")
+    serve_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
     return parser
 
 
@@ -113,7 +127,10 @@ def open_sink(db_path: Path, stack: ExitStack, report: ObservationReport) -> Pri
     stack.callback(engine.dispose)
 
     def observe(session: Session, inserted: Sequence[PricePoint]) -> None:
-        report.merge(ObservationService(SqlObservationStore(session)).process(inserted))
+        batch = ObservationService(SqlObservationStore(session)).process(inserted)
+        report.merge(batch)
+        if batch.opened:  # сповіщення підписникам — тією ж транзакцією, що й ціни
+            SqlAccounts(session).notify_opened(batch.opened)
 
     return SqlPriceSink(make_session_factory(engine), observer=observe)
 
@@ -198,6 +215,37 @@ def rebuild_observations(args: argparse.Namespace, settings: Settings) -> None:
     print(f"Відкритих зараз: {created - closed}")
 
 
+def create_user(args: argparse.Namespace, settings: Settings) -> None:
+    db_path = args.db or settings.db_path
+    prepare_database(db_path)
+    token = new_token()
+    engine = make_engine(db_path)
+    try:
+        with session_scope(make_session_factory(engine)) as session:
+            user = SqlAccounts(session).create_user(
+                args.name, hash_token(token), "admin" if args.admin else "user"
+            )
+    finally:
+        engine.dispose()
+    print(f"Користувача створено: {user.name} (id {user.id}, роль {user.role})")
+    print(f"Токен (показується один раз, збережіть його): {token}")
+
+
+def serve(args: argparse.Namespace, settings: Settings) -> None:
+    import uvicorn  # імпорт тут, щоб решта команд не чекала на завантаження веб-стеку
+
+    if args.db:
+        os.environ["DB_PATH"] = str(args.db)  # успадкує й процес перезапуску (--reload)
+    logger.info("API: http://%s:%d/docs", args.host, args.port)
+    uvicorn.run(
+        "fuelradar.api.app:app",
+        host=args.host,
+        port=args.port,
+        reload=args.reload,
+        log_level=settings.log_level.lower(),
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     try:
@@ -209,6 +257,10 @@ def main(argv: list[str] | None = None) -> None:
             init_db(args, settings)
         elif args.command == "rebuild-observations":
             rebuild_observations(args, settings)
+        elif args.command == "create-user":
+            create_user(args, settings)
+        elif args.command == "serve":
+            serve(args, settings)
         else:
             logger.info("база: %s (токен API %s)", settings.db_path, mask(settings.api_token))
             print(f"FuelRadar {version('fuelradar')} — середовище налаштовано")
