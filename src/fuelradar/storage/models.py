@@ -144,3 +144,19 @@ class SubscriptionRow(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     station_id: Mapped[int] = mapped_column(ForeignKey("stations.id"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class NotificationRow(Base):
+    """Сповіщення підписникові АЗС про відкриття спостереження."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        UniqueConstraint("user_id", "observation_id", name="uq_notifications_user_observation"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    observation_id: Mapped[int] = mapped_column(
+        ForeignKey("observations.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
