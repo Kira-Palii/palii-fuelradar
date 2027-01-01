@@ -48,6 +48,11 @@ class SqlAccounts:
         self._session.commit()
         return UserRecord(row.id, row.name, row.role)
 
+    def ensure_admin(self, token_hash: str) -> None:
+        """Створює адміністратора з наперед відомим токеном, якщо його ще немає."""
+        if self.user_by_token_hash(token_hash) is None:
+            self.create_user("admin", token_hash, "admin")
+
     def add_subscription(self, user_id: int, station_id: int) -> SubscriptionRecord | None:
         exists = self._session.scalar(
             select(SubscriptionRow.id).where(
