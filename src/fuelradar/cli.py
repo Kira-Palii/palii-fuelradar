@@ -2,8 +2,8 @@
 
 import argparse
 import logging
-import time
 import os
+import time
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
