@@ -11,8 +11,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ..errors import StorageError
 from ..logging_setup import setup
+from ..security import hash_token
+from ..storage.accounts import SqlAccounts
+from ..storage.db import make_session_factory
 from ..storage.migrate import prepare_database
-from .deps import get_settings
+from .deps import get_engine, get_settings
 from .routes import account, admin, public, system
 
 logger = logging.getLogger(__name__)
@@ -20,10 +23,11 @@ logger = logging.getLogger(__name__)
 DESCRIPTION = """
 Моніторинг цін на пальне за регіонами.
 
-* **Гість** бачить поточні ціни, історію й аналітику.
+* **Гість** бачить поточні ціни, історію й аналітику та може зареєструватися
+  (`POST /api/v1/users`).
 * **Користувач** (заголовок `Authorization: Bearer <токен>`) веде підписки й бачить журнал
   спостережень та сповіщення.
-* **Адміністратор** веде довідник видів пального з пороговими цінами.
+* **Адміністратор** веде довідник видів пального з пороговими цінами й може додати ціну вручну.
 
 Усі ціни у відповідях — у гривнях за літр, час — UTC.
 """
@@ -35,6 +39,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     setup(settings.log_level)
     prepare_database(settings.db_path)
+    if settings.admin_token:
+        with make_session_factory(get_engine())() as session:
+            SqlAccounts(session).ensure_admin(hash_token(settings.admin_token))
     yield
 
 

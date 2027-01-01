@@ -15,9 +15,17 @@ class Settings(BaseSettings):
 
     api_base_url: str = ""
     api_token: str = ""
+    admin_token: str = Field(default="", description="токен адміністратора для розгорнутої версії")
     db_path: Path = Path("data/fuelradar.db")
     log_level: str = "INFO"
     batch_size: int = Field(default=500, gt=0)
+
+    @field_validator("admin_token")
+    @classmethod
+    def strong_enough(cls, value: str) -> str:
+        if value and len(value) < 16:
+            raise ValueError("must be at least 16 characters")
+        return value
 
     @field_validator("log_level")
     @classmethod

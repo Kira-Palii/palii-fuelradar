@@ -4,16 +4,13 @@ import argparse
 import logging
 import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
-from sqlalchemy.orm import Session
-
 from .config import LOG_LEVELS, Settings, load_settings, mask
-from .domain.models import PricePoint
 from .errors import FuelRadarError, SourceError
 from .logging_setup import setup
 from .security import hash_token, new_token
@@ -29,9 +26,12 @@ from .storage.db import make_engine, make_session_factory, session_scope
 from .storage.migrate import current_revision, prepare_database
 from .storage.observation_store import SqlObservationStore
 from .storage.seed import DEFAULT_FUEL_TYPES
-from .storage.sink import SqlPriceSink
+from .wiring import make_price_sink
 
 logger = logging.getLogger(__name__)
+
+# Навчальний набір цін лежить у корені проєкту, поруч із каталогом міграцій.
+SEED_FILE = Path(__file__).resolve().parents[2] / "seeds" / "prices.csv"
 
 FACTORIES: dict[str, Callable[[Path], Source]] = {
     ".csv": CsvSource,
@@ -75,6 +75,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     init_parser = commands.add_parser("init-db", help="створити або оновити схему бази")
     init_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
+
+    seed_parser = commands.add_parser(
+        "seed", help="створити базу й наповнити її навчальним набором цін"
+    )
+    seed_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
 
     rebuild_parser = commands.add_parser(
         "rebuild-observations", help="перерахувати всі спостереження за історією цін"
@@ -126,13 +131,7 @@ def open_sink(db_path: Path, stack: ExitStack, report: ObservationReport) -> Pri
     engine = make_engine(db_path)
     stack.callback(engine.dispose)
 
-    def observe(session: Session, inserted: Sequence[PricePoint]) -> None:
-        batch = ObservationService(SqlObservationStore(session)).process(inserted)
-        report.merge(batch)
-        if batch.opened:  # сповіщення підписникам — тією ж транзакцією, що й ціни
-            SqlAccounts(session).notify_opened(batch.opened)
-
-    return SqlPriceSink(make_session_factory(engine), observer=observe)
+    return make_price_sink(make_session_factory(engine), report)
 
 
 def run_once(args: argparse.Namespace, settings: Settings) -> RunResult:
@@ -199,6 +198,17 @@ def init_db(args: argparse.Namespace, settings: Settings) -> None:
     print(f"Видів пального в довіднику: {len(DEFAULT_FUEL_TYPES)}")
 
 
+def seed(args: argparse.Namespace, settings: Settings) -> None:
+    """База з нуля однією командою: міграції, довідник і ціни. Повторний запуск безпечний."""
+    db_path = args.db or settings.db_path
+    report = ObservationReport()
+    with ExitStack() as stack:
+        sink = open_sink(db_path, stack, report)
+        stats = Pipeline([CsvSource(SEED_FILE)], sink, settings.batch_size).run()
+    print(f"База даних: {db_path}")
+    print_summary(RunResult(stats, report))
+
+
 def rebuild_observations(args: argparse.Namespace, settings: Settings) -> None:
     db_path = args.db or settings.db_path
     prepare_database(db_path)
@@ -255,6 +265,8 @@ def main(argv: list[str] | None = None) -> None:
             collect(args, settings)
         elif args.command == "init-db":
             init_db(args, settings)
+        elif args.command == "seed":
+            seed(args, settings)
         elif args.command == "rebuild-observations":
             rebuild_observations(args, settings)
         elif args.command == "create-user":

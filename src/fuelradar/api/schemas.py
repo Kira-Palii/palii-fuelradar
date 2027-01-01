@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Self
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..services.read_models import (
     ComparisonRecord,
@@ -232,6 +232,31 @@ class ComparisonOut(BaseModel):
         )
 
 
+class UserCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=100, description="ім'я користувача")
+
+
+class PriceCreate(BaseModel):
+    station_id: int = Field(ge=1)
+    fuel_type: str = Field(min_length=1, description="вид пального: A95, A92, DP, LPG")
+    price_uah: float = Field(ge=10, le=200, description="ціна, грн за літр")
+    collected_at: datetime | None = Field(
+        default=None, description="час вимірювання; якщо не вказано — поточний (UTC)"
+    )
+
+    @property
+    def price_kop(self) -> int:
+        return round(self.price_uah * 100)
+
+
+class PriceRecordedOut(BaseModel):
+    created: bool = Field(description="false — таке вимірювання вже було, дубль не створено")
+    observations_opened: int
+    observations_closed: int
+
+
 class UserOut(BaseModel):
     id: int
     name: str
@@ -240,3 +265,7 @@ class UserOut(BaseModel):
     @classmethod
     def of(cls, record: UserRecord) -> Self:
         return cls(id=record.id, name=record.name, role=record.role)
+
+
+class RegisteredOut(UserOut):
+    token: str = Field(description="показується один раз: у базі лежить лише його відбиток")

@@ -1,12 +1,14 @@
 """Маршрути API: ресурси названо іменниками, дію задає метод HTTP, а коди станів — частина контракту."""
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 
-from ..domain.parsing import normalize_fuel
-from .deps import Accounts, AdminUser, CurrentUser, Queries
+from ..domain.models import PricePoint
+from ..domain.parsing import normalize_fuel, to_naive_utc
+from ..security import hash_token, new_token
+from .deps import Accounts, AdminUser, CurrentUser, Queries, Recorder
 from .schemas import (
     ComparisonOut,
     CurrentPriceOut,
@@ -18,11 +20,15 @@ from .schemas import (
     ObservationOut,
     Page,
     PeriodOut,
+    PriceCreate,
     PriceHistoryOut,
+    PriceRecordedOut,
+    RegisteredOut,
     SeasonOut,
     StationOut,
     SubscriptionCreate,
     SubscriptionOut,
+    UserCreate,
     UserOut,
 )
 
@@ -56,7 +62,8 @@ def optional_text(raw: str | None) -> str | None:
     return raw or None
 
 
-@system.get("/health")
+@system.get("/healthz")
+@system.get("/health", include_in_schema=False)
 def health(queries: Queries) -> dict[str, object]:
     """Сервіс живий, база відповідає; повертає кількість збережених цін."""
     return {"status": "ok", "prices": queries.count_prices()}
@@ -175,6 +182,14 @@ def compare(
     return [ComparisonOut.of(r) for r in queries.compare(by, fuel_code(fuel_type), limit)]
 
 
+@public.post("/users", response_model=RegisteredOut, status_code=status.HTTP_201_CREATED)
+def register(body: UserCreate, accounts: Accounts) -> RegisteredOut:
+    """Зареєструватися й отримати токен. Роль завжди user: адміністратором так не стати."""
+    token = new_token()
+    user = accounts.create_user(body.name, hash_token(token), "user")
+    return RegisteredOut(id=user.id, name=user.name, role=user.role, token=token)
+
+
 @account.get("/me", response_model=UserOut)
 def me(user: CurrentUser) -> UserOut:
     """Хто я: ім'я й роль за токеном."""
@@ -241,6 +256,40 @@ def list_notifications(
         total=accounts.count_notifications(user.id),
         page=page,
         page_size=page_size,
+    )
+
+
+@admin.post("/prices", response_model=PriceRecordedOut, status_code=status.HTTP_201_CREATED)
+def record_price(
+    body: PriceCreate, admin_: AdminUser, queries: Queries, recorder: Recorder, response: Response
+) -> PriceRecordedOut:
+    """Додати ціну вручну (лише адміністратор): доповнює автоматичний збір.
+
+    Ціна, спостереження й сповіщення підписникам записуються однією транзакцією. Повторне
+    надсилання того самого вимірювання дубля не створює й повертає 200.
+    """
+    station = queries.get_station(body.station_id)
+    if station is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"АЗС {body.station_id} не існує")
+    code = fuel_code(body.fuel_type)
+    if queries.get_fuel_type(code) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"вид пального {body.fuel_type} не існує")
+    point = PricePoint(
+        station_code=station.code,
+        brand=station.brand,
+        address=station.address,
+        region=station.region,
+        fuel_code=code,
+        price_kop=body.price_kop,
+        collected_at=to_naive_utc(body.collected_at or datetime.now(UTC)),
+    )
+    created, report = recorder.record(point)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return PriceRecordedOut(
+        created=created,
+        observations_opened=len(report.opened),
+        observations_closed=len(report.closed),
     )
 
 

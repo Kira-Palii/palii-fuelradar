@@ -4,21 +4,25 @@
 """
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings, load_settings
+from ..domain.models import PricePoint
 from ..security import hash_token
+from ..services.observations import ObservationReport
 from ..services.ports import AccountStore, PriceQueries
 from ..services.read_models import UserRecord
 from ..storage.accounts import SqlAccounts
 from ..storage.db import make_engine, make_session_factory
 from ..storage.queries import SqlPriceQueries
+from ..wiring import make_price_sink
 
 bearer = HTTPBearer(auto_error=False, description="Токен, який видає `fuelradar create-user`")
 
@@ -51,11 +55,29 @@ def get_queries(session: SessionDep) -> PriceQueries:
     return SqlPriceQueries(session)
 
 
+@dataclass(frozen=True, slots=True)
+class PriceRecorder:
+    """Записує одну ціну тим самим шляхом, що й збір: в одній транзакції зі спостереженнями."""
+
+    factory: sessionmaker[Session]
+
+    def record(self, point: PricePoint) -> tuple[bool, ObservationReport]:
+        """Повертає, чи запис новий, і що сталося зі спостереженнями."""
+        report = ObservationReport()
+        saved = make_price_sink(self.factory, report).save_batch([point])
+        return saved == 1, report
+
+
+def get_recorder() -> PriceRecorder:
+    return PriceRecorder(make_session_factory(get_engine()))
+
+
 def get_accounts(session: SessionDep) -> AccountStore:
     return SqlAccounts(session)
 
 
 Queries = Annotated[PriceQueries, Depends(get_queries)]
+Recorder = Annotated[PriceRecorder, Depends(get_recorder)]
 Accounts = Annotated[AccountStore, Depends(get_accounts)]
 
 

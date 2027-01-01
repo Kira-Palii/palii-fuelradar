@@ -9,7 +9,7 @@ from fuelradar.storage.db import make_engine, make_session_factory
 from fuelradar.storage.models import Base
 from fuelradar.storage.seed import seed_fuel_types
 
-ENV_NAMES = ("API_BASE_URL", "API_TOKEN", "DB_PATH", "LOG_LEVEL", "BATCH_SIZE")
+ENV_NAMES = ("API_BASE_URL", "API_TOKEN", "ADMIN_TOKEN", "DB_PATH", "LOG_LEVEL", "BATCH_SIZE")
 
 
 @pytest.fixture
