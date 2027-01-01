@@ -1,5 +1,5 @@
 from dataclasses import FrozenInstanceError
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -45,13 +45,13 @@ def test_invalid_point_is_rejected(
 
 def test_aware_datetime_is_rejected() -> None:
     with pytest.raises(ValueError, match="naive UTC"):
-        make(collected_at=datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc))
+        make(collected_at=datetime(2026, 11, 20, 10, 0, tzinfo=UTC))
 
 
 def test_point_is_frozen() -> None:
     point = make()
     with pytest.raises(FrozenInstanceError):
-        setattr(point, "price_kop", 1)
+        point.price_kop = 1
 
 
 def test_equal_points_collapse_in_a_set() -> None:

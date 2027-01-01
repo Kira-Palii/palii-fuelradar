@@ -6,6 +6,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import batched
 from typing import Any
+
 from pydantic import ValidationError
 
 from ..domain.models import PricePoint
