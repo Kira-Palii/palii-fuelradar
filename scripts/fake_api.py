@@ -271,6 +271,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Підставний API цін на пальне")
+    parser.add_argument("--host", default="127.0.0.1", help="0.0.0.0 — для контейнера")
     parser.add_argument("--port", type=int, default=8099)
     parser.add_argument("--days", type=int, default=30, help="скільки діб даних")
     parser.add_argument("--start", type=date.fromisoformat, default=date(2026, 11, 1))
@@ -287,8 +288,8 @@ def main() -> None:
         print(f"Записано {len(rows)} рядків у {args.csv}")
         return
 
-    server = ApiServer(("127.0.0.1", args.port), rows, args.latency, args.token)
-    print(f"Підставний API слухає http://127.0.0.1:{args.port}")
+    server = ApiServer((args.host, args.port), rows, args.latency, args.token)
+    print(f"Підставний API слухає http://{args.host}:{args.port}")
     print(f"Записів у наборі: {len(rows)}")
     print(f"Затримка відповіді: {args.latency * 1000:.0f} мс")
     try:

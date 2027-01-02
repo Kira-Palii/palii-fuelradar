@@ -77,6 +77,7 @@ forbidden_modules = [
 # Запити повертають моделі читання, які оголошені в services: це єдиний дозволений виняток.
 ignored_imports = [
     "fuelradar.storage.queries -> fuelradar.services.read_models",
+    "fuelradar.storage.catalog -> fuelradar.services.read_models",
     "fuelradar.storage.accounts -> fuelradar.services.read_models",
 ]
 

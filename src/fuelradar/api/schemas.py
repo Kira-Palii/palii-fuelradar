@@ -52,6 +52,18 @@ class StationOut(BaseModel):
         )
 
 
+class StationUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    brand: str = Field(min_length=1, max_length=100)
+    address: str = Field(min_length=1, max_length=200)
+    region: str = Field(min_length=1, max_length=100)
+
+
+class StationCreate(StationUpdate):
+    code: str = Field(pattern=r"^[A-Za-z0-9-]{1,32}$", description="наприклад UA-09-001")
+
+
 class FuelTypeOut(BaseModel):
     code: str
     name: str

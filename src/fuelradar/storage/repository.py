@@ -65,19 +65,17 @@ class SqlPriceRepository:
                 }
             )
 
-        inserted: list[PricePoint] = []
-        for chunk in batched(rows, INSERT_CHUNK):
-            statement = (
-                sqlite_insert(PriceRow)
-                .values(list(chunk))
-                .on_conflict_do_nothing(
-                    index_elements=["station_id", "fuel_type_id", "collected_at"]
-                )
-                .returning(PriceRow.station_id, PriceRow.fuel_type_id, PriceRow.collected_at)
-            )
-            for station_id, fuel_id, collected_at in self._session.execute(statement):
-                inserted.append(wanted[(station_id, fuel_id, collected_at)])
-        return inserted
+        # Список передається параметрами, а не в .values(): SQLAlchemy компілює INSERT один раз
+        # і бере його з кешу. Профілювання показало, що компіляція забирала понад третину часу.
+        statement = (
+            sqlite_insert(PriceRow.__table__)  # type: ignore[arg-type]
+            .on_conflict_do_nothing(index_elements=["station_id", "fuel_type_id", "collected_at"])
+            .returning(PriceRow.station_id, PriceRow.fuel_type_id, PriceRow.collected_at)
+        )
+        return [
+            wanted[(station_id, fuel_id, collected_at)]
+            for station_id, fuel_id, collected_at in self._session.execute(statement, rows)
+        ]
 
     def add_rejected(self, items: Sequence[RejectedItem]) -> int:
         """Записує відхилені записи; той самий запис удруге не додається."""

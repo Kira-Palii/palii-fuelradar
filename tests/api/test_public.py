@@ -81,7 +81,7 @@ def test_bad_paging_is_422_with_the_right_location(
     response = client.get("/api/v1/stations", params=params)
 
     assert response.status_code == 422
-    assert response.json()["detail"][0]["loc"] == ["query", field]
+    assert response.json()["errors"][0]["loc"] == ["query", field]
 
 
 def test_prices_by_day(client: TestClient) -> None:

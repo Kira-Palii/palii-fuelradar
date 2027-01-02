@@ -1,30 +1,38 @@
 """Інтерфейс командного рядка. Єдине місце, яке знає про всі шари."""
 
 import argparse
+import csv
 import logging
 import os
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 
 from .config import LOG_LEVELS, Settings, load_settings, mask
-from .errors import FuelRadarError, SourceError
+from .domain.parsing import normalize_fuel
+from .errors import FuelRadarError, SourceError, StorageError
 from .logging_setup import setup
 from .security import hash_token, new_token
 from .services.observations import ObservationReport, ObservationService
 from .services.pipeline import Pipeline, PipelineStats
 from .services.ports import PriceSink, Source
+from .services.report import build_report
 from .services.sinks import DryRunSink
 from .sources.api import ApiSource
+from .sources.async_api import AsyncApiSource
 from .sources.csv_file import CsvSource
-from .sources.http_client import make_client
+from .sources.http_client import make_async_client, make_client
 from .storage.accounts import SqlAccounts
+from .storage.backup import backup, restore
 from .storage.db import make_engine, make_session_factory, session_scope
 from .storage.migrate import current_revision, prepare_database
 from .storage.observation_store import SqlObservationStore
+from .storage.queries import SqlPriceQueries
 from .storage.seed import DEFAULT_FUEL_TYPES
 from .wiring import make_price_sink
 
@@ -66,6 +74,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--page-size", type=positive_int, default=100, help="записів на сторінку API"
     )
     collect_parser.add_argument(
+        "--concurrency",
+        type=positive_int,
+        default=1,
+        help="скільки сторінок API читати одночасно (1 — послідовно)",
+    )
+    collect_parser.add_argument(
         "--every", type=positive_int, metavar="СЕК", help="повторювати збір кожні СЕК секунд"
     )
     collect_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
@@ -85,6 +99,20 @@ def build_parser() -> argparse.ArgumentParser:
         "rebuild-observations", help="перерахувати всі спостереження за історією цін"
     )
     rebuild_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
+
+    report_parser = commands.add_parser("report", help="звіт: ціни й перевищення за областями")
+    report_parser.add_argument("--fuel", default="A95", help="вид пального: A95, A92, DP, LPG")
+    report_parser.add_argument("--year", type=positive_int, help="рік для діб перевищення")
+    report_parser.add_argument("--csv", type=Path, help="записати звіт у CSV-файл")
+    report_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
+
+    for name, text in (
+        ("backup", "зберегти резервну копію бази"),
+        ("restore", "відновити базу з копії"),
+    ):
+        copy_parser = commands.add_parser(name, help=text)
+        copy_parser.add_argument("file", type=Path, help="файл резервної копії")
+        copy_parser.add_argument("--db", type=Path, help="файл бази (перекриває DB_PATH)")
 
     user_parser = commands.add_parser("create-user", help="створити користувача й видати токен")
     user_parser.add_argument("name", help="ім'я користувача")
@@ -112,8 +140,17 @@ def build_sources(args: argparse.Namespace, settings: Settings, stack: ExitStack
     base_url = args.api_url or settings.api_base_url
     if base_url:
         logger.info("джерело API: %s (токен %s)", base_url, mask(settings.api_token))
-        client = stack.enter_context(make_client(base_url, settings.api_token))
-        sources.append(ApiSource(client, page_size=args.page_size))
+        if args.concurrency > 1:
+            sources.append(
+                AsyncApiSource(
+                    partial(make_async_client, base_url, settings.api_token),
+                    page_size=args.page_size,
+                    concurrency=args.concurrency,
+                )
+            )
+        else:
+            client = stack.enter_context(make_client(base_url, settings.api_token))
+            sources.append(ApiSource(client, page_size=args.page_size))
     if not sources:
         raise SourceError("не вказано жодного джерела: файл CSV або --api-url")
     return sources
@@ -225,6 +262,46 @@ def rebuild_observations(args: argparse.Namespace, settings: Settings) -> None:
     print(f"Відкритих зараз: {created - closed}")
 
 
+def report(args: argparse.Namespace, settings: Settings) -> None:
+    db_path = args.db or settings.db_path
+    fuel = normalize_fuel(args.fuel) or args.fuel.strip().upper()
+    year = args.year or datetime.now(UTC).year
+    prepare_database(db_path)
+    engine = make_engine(db_path)
+    try:
+        with session_scope(make_session_factory(engine)) as session:
+            lines = build_report(SqlPriceQueries(session), fuel, year)
+    finally:
+        engine.dispose()
+    if not lines:
+        raise StorageError(f"немає цін на {fuel}")
+    if args.csv:
+        with args.csv.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(asdict(lines[0])), delimiter=";")
+            writer.writeheader()
+            writer.writerows(asdict(line) for line in lines)
+        print(f"Звіт записано: {args.csv}")
+        return
+    print(f"{fuel}: ціни за областями, грн/л; перевищення за {year} рік")
+    print(f"{'Область':<18}{'серед.':>8}{'мін.':>8}{'макс.':>8}{'замірів':>9}{'діб':>5}")
+    for x in lines:
+        print(
+            f"{x.region:<18}{x.avg_uah:>8.2f}{x.min_uah:>8.2f}{x.max_uah:>8.2f}"
+            f"{x.measurements:>9}{x.exceedance_days:>5}"
+        )
+
+
+def backup_db(args: argparse.Namespace, settings: Settings) -> None:
+    count = backup(args.db or settings.db_path, args.file)
+    print(f"Копію збережено й перевірено: {args.file} (цін: {count})")
+
+
+def restore_db(args: argparse.Namespace, settings: Settings) -> None:
+    db_path = args.db or settings.db_path
+    count = restore(args.file, db_path)
+    print(f"Базу відновлено: {db_path} (цін: {count})")
+
+
 def create_user(args: argparse.Namespace, settings: Settings) -> None:
     db_path = args.db or settings.db_path
     prepare_database(db_path)
@@ -252,7 +329,8 @@ def serve(args: argparse.Namespace, settings: Settings) -> None:
         host=args.host,
         port=args.port,
         reload=args.reload,
-        log_level=settings.log_level.lower(),
+        log_config=None,  # записи uvicorn ідуть у спільний JSON-журнал
+        access_log=False,  # запити журналює RequestIdMiddleware
     )
 
 
@@ -269,6 +347,12 @@ def main(argv: list[str] | None = None) -> None:
             seed(args, settings)
         elif args.command == "rebuild-observations":
             rebuild_observations(args, settings)
+        elif args.command == "report":
+            report(args, settings)
+        elif args.command == "backup":
+            backup_db(args, settings)
+        elif args.command == "restore":
+            restore_db(args, settings)
         elif args.command == "create-user":
             create_user(args, settings)
         elif args.command == "serve":
