@@ -1,0 +1,38 @@
+# Повний стек однією командою: docker compose up --build
+services:
+  api:
+    build: .
+    image: fuelradar
+    ports: ["8000:8000"]
+    environment:
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes: ["db:/data"]
+    restart: unless-stopped
+
+  # Підставне джерело цін: період після навчального набору з каталогу seeds.
+  source:
+    image: fuelradar
+    command: >-
+      python scripts/fake_api.py --host 0.0.0.0 --port 8099
+      --stations 4 --days 14 --start 2026-11-15
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8099/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    depends_on: [api]
+
+  collector:
+    image: fuelradar
+    command: fuelradar collect --api-url http://source:8099 --concurrency 5 --every 3600
+    healthcheck:
+      disable: true
+    volumes: ["db:/data"]
+    depends_on:
+      api: {condition: service_healthy}
+      source: {condition: service_healthy}
+    restart: unless-stopped
+
+volumes:
+  db:

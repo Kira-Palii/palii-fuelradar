@@ -46,6 +46,14 @@ def make_client(
     )
 
 
+def make_async_client(base_url: str, token: str = "") -> httpx.AsyncClient:
+    """Асинхронний близнюк make_client: ті самі заголовки й таймаути."""
+    headers = {"Accept": "application/json", "User-Agent": "fuelradar/0.1"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return httpx.AsyncClient(base_url=base_url, headers=headers, timeout=DEFAULT_TIMEOUT)
+
+
 def retry_after(response: httpx.Response) -> float | None:
     """Скільки секунд просить зачекати сервер (форма «секунди» або «дата»)."""
     value = response.headers.get("Retry-After")

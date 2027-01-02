@@ -15,6 +15,20 @@ logger = logging.getLogger(__name__)
 MAX_PAGES = 1000
 
 
+def parse_items(path: str, response: httpx.Response) -> list[dict[str, Any]]:
+    """Список записів із відповіді; будь-яка інша структура — помилка джерела."""
+    try:
+        payload: Any = response.json()
+    except ValueError as exc:
+        raise SourceError(f"{path}: відповідь не є JSON") from exc
+    if isinstance(payload, dict):
+        payload = payload.get("items")
+    if not isinstance(payload, list) or not all(isinstance(item, dict) for item in payload):
+        raise SourceError(f"{path}: неочікувана структура відповіді")
+    items: list[dict[str, Any]] = payload
+    return items
+
+
 class ApiSource:
     """Читає записи сторінками, доки сервер їх віддає. Лишається ледачим."""
 
@@ -53,16 +67,4 @@ class ApiSource:
             params={"page": page, "per_page": self._page_size},
             sleep=self._sleep,
         )
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise SourceError(f"{self._path}: відповідь не є JSON") from exc
-        return self._extract_items(payload)
-
-    def _extract_items(self, payload: Any) -> list[dict[str, Any]]:
-        if isinstance(payload, dict):
-            payload = payload.get("items")
-        if not isinstance(payload, list) or not all(isinstance(item, dict) for item in payload):
-            raise SourceError(f"{self._path}: неочікувана структура відповіді")
-        items: list[dict[str, Any]] = payload
-        return items
+        return parse_items(self._path, response)

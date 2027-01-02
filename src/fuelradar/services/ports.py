@@ -2,7 +2,7 @@
 
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from ..domain.models import PricePoint
 from ..domain.observation import Observation, Pair
@@ -156,3 +156,23 @@ class AccountStore(Protocol):
     ) -> FuelTypeRecord | None:
         """None, якщо такого виду пального немає."""
         ...
+
+
+class CatalogStore(Protocol):
+    """Довідники АЗС і пального, які веде адміністратор."""
+
+    def create_station(
+        self, code: str, brand: str, address: str, region: str
+    ) -> StationRecord | None:
+        """None, якщо АЗС із таким кодом уже є."""
+        ...
+
+    def update_station(
+        self, station_id: int, brand: str, address: str, region: str
+    ) -> StationRecord | None:
+        """None, якщо такої АЗС немає."""
+        ...
+
+    def delete_station(self, station_id: int) -> Literal["deleted", "missing", "in_use"]: ...
+
+    def delete_fuel_type(self, code: str) -> Literal["deleted", "missing", "in_use"]: ...

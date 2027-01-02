@@ -28,3 +28,17 @@ jobs:
         run: lint-imports
       - name: Tests
         run: pytest --cov=fuelradar --cov-report=term-missing --cov-fail-under=70
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Start the whole stack
+        run: |
+          docker compose build
+          docker compose up --detach --wait --wait-timeout 120
+      - name: Check health
+        run: curl --fail http://127.0.0.1:8000/healthz
+      - name: Logs
+        if: always()
+        run: docker compose logs

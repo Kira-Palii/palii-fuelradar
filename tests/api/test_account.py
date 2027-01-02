@@ -94,7 +94,7 @@ def test_bad_subscription_body_is_422(client: TestClient, body: dict[str, object
     response = client.post("/api/v1/subscriptions", json=body, headers=auth("user-token-1"))
 
     assert response.status_code == 422
-    assert response.json()["detail"][0]["loc"][0] == "body"
+    assert response.json()["errors"][0]["loc"][0] == "body"
 
 
 def test_subscription_requires_a_token(client: TestClient) -> None:

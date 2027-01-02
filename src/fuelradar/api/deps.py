@@ -17,9 +17,10 @@ from ..config import Settings, load_settings
 from ..domain.models import PricePoint
 from ..security import hash_token
 from ..services.observations import ObservationReport
-from ..services.ports import AccountStore, PriceQueries
+from ..services.ports import AccountStore, CatalogStore, PriceQueries
 from ..services.read_models import UserRecord
 from ..storage.accounts import SqlAccounts
+from ..storage.catalog import SqlCatalog
 from ..storage.db import make_engine, make_session_factory
 from ..storage.queries import SqlPriceQueries
 from ..wiring import make_price_sink
@@ -55,6 +56,10 @@ def get_queries(session: SessionDep) -> PriceQueries:
     return SqlPriceQueries(session)
 
 
+def get_catalog(session: SessionDep) -> CatalogStore:
+    return SqlCatalog(session)
+
+
 @dataclass(frozen=True, slots=True)
 class PriceRecorder:
     """Записує одну ціну тим самим шляхом, що й збір: в одній транзакції зі спостереженнями."""
@@ -77,6 +82,7 @@ def get_accounts(session: SessionDep) -> AccountStore:
 
 
 Queries = Annotated[PriceQueries, Depends(get_queries)]
+Catalog = Annotated[CatalogStore, Depends(get_catalog)]
 Recorder = Annotated[PriceRecorder, Depends(get_recorder)]
 Accounts = Annotated[AccountStore, Depends(get_accounts)]
 

@@ -8,7 +8,8 @@ from fastapi import APIRouter, HTTPException, Query, Response, status
 from ..domain.models import PricePoint
 from ..domain.parsing import normalize_fuel, to_naive_utc
 from ..security import hash_token, new_token
-from .deps import Accounts, AdminUser, CurrentUser, Queries, Recorder
+from .deps import Accounts, AdminUser, Catalog, CurrentUser, Queries, Recorder
+from .problems import documented
 from .schemas import (
     ComparisonOut,
     CurrentPriceOut,
@@ -25,7 +26,9 @@ from .schemas import (
     PriceRecordedOut,
     RegisteredOut,
     SeasonOut,
+    StationCreate,
     StationOut,
+    StationUpdate,
     SubscriptionCreate,
     SubscriptionOut,
     UserCreate,
@@ -44,9 +47,9 @@ FuelFilter = Annotated[str | None, Query(description="вид пального: A
 FuelRequired = Annotated[str, Query(min_length=1, description="вид пального: A95, A92, DP, LPG")]
 
 system = APIRouter(tags=["system"])
-public = APIRouter(prefix="/api/v1", tags=["public"])
-account = APIRouter(prefix="/api/v1", tags=["user"])
-admin = APIRouter(prefix="/api/v1", tags=["admin"])
+public = APIRouter(prefix="/api/v1", tags=["public"], responses=documented(404))
+account = APIRouter(prefix="/api/v1", tags=["user"], responses=documented(401, 404, 409))
+admin = APIRouter(prefix="/api/v1", tags=["admin"], responses=documented(401, 403, 404, 409))
 
 
 def fuel_code(raw: str) -> str:
@@ -86,6 +89,15 @@ def list_stations(
         page=page,
         page_size=page_size,
     )
+
+
+@public.get("/stations/{station_id}", response_model=StationOut)
+def get_station(station_id: int, queries: Queries) -> StationOut:
+    """Одна АЗС за ідентифікатором."""
+    station = queries.get_station(station_id)
+    if station is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"АЗС {station_id} не існує")
+    return StationOut.of(station)
 
 
 @public.get("/stations/{station_id}/prices", response_model=PriceHistoryOut)
@@ -147,6 +159,15 @@ def current_prices(
 def list_fuel_types(queries: Queries) -> list[FuelTypeOut]:
     """Довідник видів пального з пороговими цінами (нормою)."""
     return [FuelTypeOut.of(record) for record in queries.list_fuel_types()]
+
+
+@public.get("/fuel-types/{code}", response_model=FuelTypeOut)
+def get_fuel_type(code: str, queries: Queries) -> FuelTypeOut:
+    """Один вид пального за кодом."""
+    record = queries.get_fuel_type(fuel_code(code))
+    if record is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"вид пального {code} не існує")
+    return FuelTypeOut.of(record)
 
 
 @public.get("/stats/exceedances", response_model=list[ExceedanceOut])
@@ -314,3 +335,42 @@ def update_fuel_type(
     if record is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"вид пального {code} не існує")
     return FuelTypeOut.of(record)
+
+
+@admin.delete("/fuel-types/{code}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_fuel_type(code: str, admin_: AdminUser, catalog: Catalog) -> None:
+    """Видалити вид пального, для якого ще немає цін (лише адміністратор)."""
+    check_deleted(catalog.delete_fuel_type(fuel_code(code)), f"вид пального {code}")
+
+
+@admin.post("/stations", response_model=StationOut, status_code=status.HTTP_201_CREATED)
+def create_station(body: StationCreate, admin_: AdminUser, catalog: Catalog) -> StationOut:
+    """Додати АЗС (лише адміністратор)."""
+    record = catalog.create_station(body.code, body.brand, body.address, body.region)
+    if record is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"АЗС {body.code} уже існує")
+    return StationOut.of(record)
+
+
+@admin.put("/stations/{station_id}", response_model=StationOut)
+def update_station(
+    station_id: int, body: StationUpdate, admin_: AdminUser, catalog: Catalog
+) -> StationOut:
+    """Змінити мережу, адресу або область АЗС (лише адміністратор)."""
+    record = catalog.update_station(station_id, body.brand, body.address, body.region)
+    if record is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"АЗС {station_id} не існує")
+    return StationOut.of(record)
+
+
+@admin.delete("/stations/{station_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_station(station_id: int, admin_: AdminUser, catalog: Catalog) -> None:
+    """Видалити АЗС без цін і підписок (лише адміністратор)."""
+    check_deleted(catalog.delete_station(station_id), f"АЗС {station_id}")
+
+
+def check_deleted(result: Literal["deleted", "missing", "in_use"], what: str) -> None:
+    if result == "missing":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"{what} не існує")
+    if result == "in_use":
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{what}: є пов'язані записи")
